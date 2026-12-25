@@ -1,46 +1,35 @@
 import type { Metadata, Viewport } from "next";
-import { DM_Mono, DM_Sans, Manrope, Playfair_Display } from "next/font/google";
+import localFont from "next/font/local";
 import "./globals.css";
 
-const dmSans = DM_Sans({
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
-  display: "swap",
-  variable: "--font-dm-sans",
+const sans = localFont({
+  src: "./dm-sans.woff2",
+  weight: "100 900",
+  display: "optional",
+  variable: "--sans",
 });
-
-const manrope = Manrope({
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700", "800"],
-  display: "swap",
-  variable: "--font-manrope",
-});
-
-const dmMono = DM_Mono({
-  subsets: ["latin"],
-  weight: ["400", "500"],
-  display: "swap",
-  variable: "--font-dm-mono",
-});
-
-const playfair = Playfair_Display({
-  subsets: ["latin"],
-  weight: ["500", "600"],
-  style: ["italic"],
-  display: "swap",
-  variable: "--font-playfair",
+const display = localFont({
+  src: [
+    { path: "./instrument-serif.woff2", weight: "400", style: "normal" },
+    { path: "./instrument-italic.woff2", weight: "400", style: "italic" },
+  ],
+  display: "optional",
+  adjustFontFallback: "Times New Roman",
+  variable: "--display",
 });
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://retina-scope-final.vercel.app"),
   title: "RetinaScope AI | Explainable Diabetic Retinopathy Screening",
-  description: "RetinaScope AI by Team Shadow is a research prototype for diabetic retinopathy screening with EfficientNet-B0, single- and dual-eye analysis, Grad-CAM and district-level planning.",
+  description:
+    "RetinaScope AI by Team Shadow is a research prototype for diabetic retinopathy screening with EfficientNet-B0, single- and dual-eye analysis, Grad-CAM and district-level planning.",
   applicationName: "RetinaScope AI",
   alternates: { canonical: "/" },
   robots: { index: true, follow: true },
   openGraph: {
     title: "RetinaScope AI | Explainable Retinal Screening",
-    description: "Explore the Team Shadow research prototype for retinal image analysis, Grad-CAM and healthcare resource planning.",
+    description:
+      "Explore the Team Shadow research prototype for retinal image analysis, Grad-CAM and healthcare resource planning.",
     url: "https://retina-scope-final.vercel.app/",
     siteName: "RetinaScope AI",
     type: "website",
@@ -56,12 +45,20 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  themeColor: "#F6F3EC",
+  themeColor: "#FFF0DC",
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en" className={`${dmSans.variable} ${manrope.variable} ${dmMono.variable} ${playfair.variable}`} suppressHydrationWarning>
+    <html lang="en" className={`${sans.variable} ${display.variable}`} suppressHydrationWarning>
+      <head>
+        <script
+          dangerouslySetInnerHTML={{
+            __html:
+              "try{if(localStorage.getItem('retinascope-theme')==='dark')document.documentElement.dataset.theme='dark'}catch{}",
+          }}
+        />
+      </head>
       <body>{children}</body>
     </html>
   );
