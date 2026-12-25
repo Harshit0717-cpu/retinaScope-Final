@@ -1,6 +1,9 @@
 
 import base64
 import json
+import os
+import logging
+from threading import Lock
 from contextlib import asynccontextmanager
 from io import BytesIO
 
@@ -19,10 +22,11 @@ from fastapi import (
 
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
+from starlette.concurrency import run_in_threadpool
 
-from backend.model import load_model, CLASS_NAMES
+from backend.model import load_model, CLASS_NAMES, MODEL_PATH
 from backend.preprocessing import preprocess_image
-from backend.gradcam import generate_gradcam
+from backend.gradcam import attention_mask, render_heatmap
 
 from backend.reports import (
     generate_screening_report,
@@ -41,11 +45,21 @@ async def lifespan(app: FastAPI):
 
     app.state.model = load_model()
 
-    print("RetinaScope model loaded successfully!")
-
-    yield
-
-    print("RetinaScope API shutting down...")
+    app.state.model_lock = Lock()
+    app.state.cache = None
+    if os.getenv("REDIS_URL"):
+        try:
+            from backend.inference_cache import open_cache
+            app.state.cache = open_cache(MODEL_PATH)
+        except ImportError:
+            logging.getLogger("uvicorn.error").warning(
+                "Install requirements-backend.txt to enable Redis. Using uncached inference."
+            )
+    try:
+        yield
+    finally:
+        if app.state.cache is not None:
+            app.state.cache.client.close()
 
 
 # ============================================================
@@ -81,51 +95,67 @@ app.add_middleware(
 # IMAGE PROCESSING
 # ============================================================
 
-async def process_eye_upload(uploaded_file: UploadFile):
-
-    allowed_extensions = {
-        ".jpg",
-        ".jpeg",
-        ".png"
-    }
-
-    filename = uploaded_file.filename or ""
-    extension = filename.lower().rsplit(".", 1)[-1]
-
-    if f".{extension}" not in allowed_extensions:
-        raise HTTPException(
-            status_code=400,
-            detail="Only JPG, JPEG and PNG images are supported."
-        )
-
+def decode_eye(image_bytes):
     try:
+        with Image.open(BytesIO(image_bytes)) as source:
+            original = source.convert("RGB")
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
+        raise HTTPException(400, "Invalid or corrupted image file.")
+    return original, *preprocess_image(original)
 
-        image_bytes = await uploaded_file.read()
 
-        if not image_bytes:
-            raise HTTPException(
-                status_code=400,
-                detail="Uploaded image is empty."
-            )
+async def process_eye_upload(uploaded_file: UploadFile):
+    filename = uploaded_file.filename or ""
+    if not filename.lower().endswith((".jpg", ".jpeg", ".png")):
+        raise HTTPException(400, "Only JPG, JPEG and PNG images are supported.")
+    limit = 20 * 1024 * 1024
+    data = await uploaded_file.read(limit + 1)
+    if not data:
+        raise HTTPException(400, "Uploaded image is empty.")
+    if len(data) > limit:
+        raise HTTPException(413, "Choose an image no larger than 20 MB.")
+    return await run_in_threadpool(decode_eye, data)
 
-        original_image = Image.open(
-            BytesIO(image_bytes)
-        ).convert("RGB")
 
-    except HTTPException:
-        raise
+def screen_batch(eyes):
+    """Predict and report share the same inference, with right eye first."""
+    tensors = [item[2] for item in eyes]
+    batch = torch.cat(tensors, dim=0) if len(eyes) > 1 else tensors[0]
+    cache = app.state.cache
+    key = cache.key(batch.numpy()) if cache else None
+    output = cache.read(key, len(eyes)) if cache else None
+    if output is None:
+        model = app.state.model
+        # Grad-CAM installs hooks on the shared model. Keep concurrent requests
+        # out of those hooks, without blocking the FastAPI event loop.
+        with app.state.model_lock:
+            with torch.inference_mode():
+                scores = torch.softmax(model(batch), dim=1).cpu().numpy()
+            masks = np.stack([
+                attention_mask(model, tensor, int(scores[i].argmax()))
+                for i, tensor in enumerate(tensors)
+            ])
+        if cache:
+            cache.write(key, scores, masks)
+    else:
+        scores, masks = output
 
-    except (UnidentifiedImageError, OSError, ValueError):
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid or corrupted image file."
-        )
+    results = []
+    for i, (original, rgb, _) in enumerate(eyes):
+        grade = int(scores[i].argmax())
+        results.append({
+            "image": original,
+            "heatmap": render_heatmap(rgb, masks[i]),
+            "predicted_class": grade,
+            "confidence": float(scores[i, grade]),
+            "probabilities": scores[i:i + 1],
+        })
+    return results
 
-    rgb_image, input_tensor = preprocess_image(
-        original_image
-    )
 
-    return original_image, rgb_image, input_tensor
+async def screen(*uploads):
+    eyes = [await process_eye_upload(upload) for upload in uploads]
+    return await run_in_threadpool(screen_batch, eyes)
 
 
 # ============================================================
@@ -154,39 +184,19 @@ def encode_heatmap(heatmap):
 # PREDICTION RESULT FORMATTER
 # ============================================================
 
-def create_prediction_result(
-    filename,
-    predicted_class,
-    confidence,
-    probabilities,
-    heatmap
-):
-
-    probability_values = probabilities.detach().cpu().numpy()
-
+def create_prediction_result(filename, eye):
+    grade = eye["predicted_class"]
     return {
         "filename": filename,
-
-        "predicted_class": predicted_class,
-
-        "predicted_grade": CLASS_NAMES[predicted_class],
-
-        "confidence": round(
-            confidence * 100,
-            2
-        ),
-
-        "referable_dr": predicted_class >= 2,
-
+        "predicted_class": grade,
+        "predicted_grade": CLASS_NAMES[grade],
+        "confidence": round(eye["confidence"] * 100, 2),
+        "referable_dr": grade >= 2,
         "probabilities": {
-            CLASS_NAMES[i]: round(
-                float(probability_values[0, i]) * 100,
-                2
-            )
-            for i in range(len(CLASS_NAMES))
+            CLASS_NAMES[i]: round(float(value) * 100, 2)
+            for i, value in enumerate(eye["probabilities"][0])
         },
-
-        "heatmap_base64": encode_heatmap(heatmap)
+        "heatmap_base64": encode_heatmap(eye["heatmap"]),
     }
 
 
@@ -255,6 +265,7 @@ def pdf_response(pdf_bytes, filename):
         content=pdf_bytes,
         media_type="application/pdf",
         headers={
+            "Cache-Control": "private, no-store",
             "Content-Disposition": (
                 f'attachment; filename="{filename}"'
             )
@@ -282,49 +293,13 @@ async def health_check():
 
 @app.post("/api/predict")
 async def predict_single_eye(
+    response: Response,
     file: UploadFile = File(...)
 ):
 
-    model = app.state.model
-
-    original_image, rgb_image, input_tensor = (
-        await process_eye_upload(file)
-    )
-
-    with torch.inference_mode():
-
-        output = model(input_tensor)
-
-        probabilities = torch.softmax(
-            output,
-            dim=1
-        )
-
-        predicted_class = int(
-            torch.argmax(
-                probabilities,
-                dim=1
-            ).item()
-        )
-
-        confidence = float(
-            probabilities[0, predicted_class].item()
-        )
-
-    heatmap = generate_gradcam(
-        model,
-        input_tensor,
-        predicted_class,
-        rgb_image
-    )
-
-    result = create_prediction_result(
-        filename=file.filename,
-        predicted_class=predicted_class,
-        confidence=confidence,
-        probabilities=probabilities,
-        heatmap=heatmap
-    )
+    response.headers["Cache-Control"] = "private, no-store"
+    eye, = await screen(file)
+    result = await run_in_threadpool(create_prediction_result, file.filename, eye)
 
     return {
         "status": "success",
@@ -339,88 +314,17 @@ async def predict_single_eye(
 
 @app.post("/api/predict/dual")
 async def predict_dual_eye(
+    response: Response,
     right_file: UploadFile = File(...),
     left_file: UploadFile = File(...)
 ):
 
-    model = app.state.model
-
-    # Process both images
-
-    right_original, right_rgb, right_tensor = (
-        await process_eye_upload(right_file)
-    )
-
-    left_original, left_rgb, left_tensor = (
-        await process_eye_upload(left_file)
-    )
-
-    # Combine tensors for batched inference
-
-    batch = torch.cat(
-        [right_tensor, left_tensor],
-        dim=0
-    )
-
-    with torch.inference_mode():
-
-        output = model(batch)
-
-        probabilities = torch.softmax(
-            output,
-            dim=1
-        )
-
-        predictions = torch.argmax(
-            probabilities,
-            dim=1
-        )
-
-    right_pred = int(predictions[0].item())
-
-    left_pred = int(predictions[1].item())
-
-    right_confidence = float(
-        probabilities[0, right_pred].item()
-    )
-
-    left_confidence = float(
-        probabilities[1, left_pred].item()
-    )
-
-    # Generate individual Grad-CAM heatmaps
-
-    right_heatmap = generate_gradcam(
-        model,
-        right_tensor,
-        right_pred,
-        right_rgb
-    )
-
-    left_heatmap = generate_gradcam(
-        model,
-        left_tensor,
-        left_pred,
-        left_rgb
-    )
-
-    # Format results
-
-    right_result = create_prediction_result(
-        filename=right_file.filename,
-        predicted_class=right_pred,
-        confidence=right_confidence,
-        probabilities=probabilities[0:1],
-        heatmap=right_heatmap
-    )
-
-    left_result = create_prediction_result(
-        filename=left_file.filename,
-        predicted_class=left_pred,
-        confidence=left_confidence,
-        probabilities=probabilities[1:2],
-        heatmap=left_heatmap
-    )
+    response.headers["Cache-Control"] = "private, no-store"
+    right, left = await screen(right_file, left_file)
+    right_result = await run_in_threadpool(create_prediction_result, right_file.filename, right)
+    left_result = await run_in_threadpool(create_prediction_result, left_file.filename, left)
+    right_pred = right["predicted_class"]
+    left_pred = left["predicted_class"]
 
     grade_difference = abs(
         right_pred - left_pred
@@ -482,46 +386,11 @@ async def create_single_eye_report(
         required_fields
     )
 
-    model = app.state.model
-
-    original_image, rgb_image, input_tensor = (
-        await process_eye_upload(file)
-    )
-
-    with torch.inference_mode():
-
-        output = model(input_tensor)
-
-        probabilities = torch.softmax(
-            output,
-            dim=1
-        )
-
-        predicted_class = int(
-            torch.argmax(
-                probabilities,
-                dim=1
-            ).item()
-        )
-
-        confidence = float(
-            probabilities[0, predicted_class].item()
-        )
-
-    heatmap = generate_gradcam(
-        model,
-        input_tensor,
-        predicted_class,
-        rgb_image
-    )
-
-    pdf_bytes = generate_screening_report(
-        patient=patient_data,
-        original_image=original_image,
-        heatmap=heatmap,
-        probabilities=probabilities.cpu().numpy(),
-        predicted_class=predicted_class,
-        confidence=confidence
+    eye, = await screen(file)
+    pdf_bytes = await run_in_threadpool(
+        generate_screening_report, patient=patient_data, original_image=eye["image"],
+        heatmap=eye["heatmap"], probabilities=eye["probabilities"],
+        predicted_class=eye["predicted_class"], confidence=eye["confidence"],
     )
 
     return pdf_response(
@@ -563,104 +432,9 @@ async def create_dual_eye_report(
         required_fields
     )
 
-    model = app.state.model
-
-    # Process both eyes
-
-    right_image, right_rgb, right_tensor = (
-        await process_eye_upload(right_file)
-    )
-
-    left_image, left_rgb, left_tensor = (
-        await process_eye_upload(left_file)
-    )
-
-    # Batched model inference
-
-    batch = torch.cat(
-        [right_tensor, left_tensor],
-        dim=0
-    )
-
-    with torch.inference_mode():
-
-        output = model(batch)
-
-        probabilities = torch.softmax(
-            output,
-            dim=1
-        )
-
-        predictions = torch.argmax(
-            probabilities,
-            dim=1
-        )
-
-    right_pred = int(
-        predictions[0].item()
-    )
-
-    left_pred = int(
-        predictions[1].item()
-    )
-
-    # Individual Grad-CAM generation
-
-    right_heatmap = generate_gradcam(
-        model,
-        right_tensor,
-        right_pred,
-        right_rgb
-    )
-
-    left_heatmap = generate_gradcam(
-        model,
-        left_tensor,
-        left_pred,
-        left_rgb
-    )
-
-    # Keep probabilities in [1, 5] shape.
-    # This matches the PDF report module's expected format.
-
-    right_data = {
-
-        "image": right_image,
-
-        "heatmap": right_heatmap,
-
-        "predicted_class": right_pred,
-
-        "confidence": float(
-            probabilities[0, right_pred].item()
-        ),
-
-        "probabilities": (
-            probabilities[0:1].cpu().numpy()
-        )
-    }
-
-    left_data = {
-
-        "image": left_image,
-
-        "heatmap": left_heatmap,
-
-        "predicted_class": left_pred,
-
-        "confidence": float(
-            probabilities[1, left_pred].item()
-        ),
-
-        "probabilities": (
-            probabilities[1:2].cpu().numpy()
-        )
-    }
-
-    pdf_bytes = generate_dual_eye_report(
-        patient=patient_data,
-        right_data=right_data,
-        left_data=left_data
+    right, left = await screen(right_file, left_file)
+    pdf_bytes = await run_in_threadpool(
+        generate_dual_eye_report, patient=patient_data, right_data=right, left_data=left,
     )
 
     return pdf_response(

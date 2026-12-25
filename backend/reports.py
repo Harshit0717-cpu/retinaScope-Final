@@ -20,6 +20,16 @@ from reportlab.platypus import (
 
 from backend.model import CLASS_NAMES
 
+INK = colors.HexColor("#790B13")
+PAPER = colors.HexColor("#FFF0DC")
+
+
+def page_background(canvas, doc):
+    canvas.saveState()
+    canvas.setFillColor(PAPER)
+    canvas.rect(0, 0, *doc.pagesize, fill=1, stroke=0)
+    canvas.restoreState()
+
 
 # ============================================================
 # COMMON PDF HELPERS
@@ -49,7 +59,7 @@ def get_report_styles():
             fontSize=20,
             leading=24,
             alignment=1,
-            textColor=colors.HexColor("#0F172A"),
+            textColor=INK,
             spaceAfter=3
         ),
         "subtitle": ParagraphStyle(
@@ -58,7 +68,7 @@ def get_report_styles():
             fontSize=9,
             leading=12,
             alignment=1,
-            textColor=colors.HexColor("#64748B"),
+            textColor=INK,
             spaceAfter=10
         ),
         "section": ParagraphStyle(
@@ -66,7 +76,7 @@ def get_report_styles():
             parent=styles["Heading2"],
             fontSize=11,
             leading=14,
-            textColor=colors.HexColor("#2563EB"),
+            textColor=INK,
             spaceBefore=7,
             spaceAfter=5
         ),
@@ -75,28 +85,30 @@ def get_report_styles():
             parent=styles["Normal"],
             fontSize=8.5,
             leading=12,
-            textColor=colors.HexColor("#334155")
+            textColor=INK
         ),
         "small": ParagraphStyle(
             "ReportSmall",
             parent=styles["Normal"],
             fontSize=7,
             leading=9,
-            textColor=colors.HexColor("#64748B")
+            textColor=INK
         )
     }
 
 
 def patient_table_style():
     return TableStyle([
-        ("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#F1F5F9")),
-        ("BACKGROUND", (2, 0), (2, -1), colors.HexColor("#F1F5F9")),
-        ("TEXTCOLOR", (0, 0), (-1, -1), colors.HexColor("#334155")),
+        ("TEXTCOLOR", (0, 0), (-1, -1), INK),
+        ("BACKGROUND", (0, 0), (0, -1), INK),
+        ("TEXTCOLOR", (0, 0), (0, -1), PAPER),
+        ("BACKGROUND", (2, 0), (2, -1), INK),
+        ("TEXTCOLOR", (2, 0), (2, -1), PAPER),
         ("FONTNAME", (0, 0), (-1, -1), "Helvetica"),
         ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
         ("FONTNAME", (2, 0), (2, -1), "Helvetica-Bold"),
         ("FONTSIZE", (0, 0), (-1, -1), 8),
-        ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CBD5E1")),
+        ("GRID", (0, 0), (-1, -1), 0.4, INK),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ("TOPPADDING", (0, 0), (-1, -1), 5),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 5)
@@ -116,7 +128,7 @@ def add_report_header(story, styles, dual=False):
         HRFlowable(
             width="100%",
             thickness=1,
-            color=colors.HexColor("#CBD5E1")
+            color=INK
         ),
         Spacer(1, 5)
     ])
@@ -149,7 +161,7 @@ def add_disclaimer(story, styles):
         HRFlowable(
             width="100%",
             thickness=0.7,
-            color=colors.HexColor("#CBD5E1")
+            color=INK
         ),
         Spacer(1, 5),
         Paragraph(
@@ -203,10 +215,12 @@ def probability_table(probabilities, dual_probabilities=None):
         rows,
         colWidths=widths,
         style=TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#E2E8F0")),
+            ("TEXTCOLOR", (0, 0), (-1, -1), INK),
+            ("BACKGROUND", (0, 0), (-1, 0), INK),
+            ("TEXTCOLOR", (0, 0), (-1, 0), PAPER),
             ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
             ("FONTSIZE", (0, 0), (-1, -1), 8),
-            ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CBD5E1")),
+            ("GRID", (0, 0), (-1, -1), 0.4, INK),
             ("ALIGN", (1, 1), (-1, -1), "RIGHT"),
             ("TOPPADDING", (0, 0), (-1, -1), 4),
             ("BOTTOMPADDING", (0, 0), (-1, -1), 4)
@@ -270,9 +284,6 @@ def generate_screening_report(
 
     status = "REFERABLE DR" if referable else "NON-REFERABLE"
 
-    status_color = (
-        "#DC2626" if referable else "#16A34A"
-    )
 
     recommendation = (
         "Further evaluation by a qualified eye-care professional is recommended."
@@ -289,14 +300,14 @@ def generate_screening_report(
         ],
         colWidths=[48 * mm, 130 * mm],
         style=TableStyle([
-            ("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#F1F5F9")),
+            ("TEXTCOLOR", (0, 0), (-1, -1), INK),
+            ("BACKGROUND", (0, 0), (0, -1), INK),
+            ("TEXTCOLOR", (0, 0), (0, -1), PAPER),
             ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
             ("FONTNAME", (1, 0), (1, -1), "Helvetica"),
             ("FONTSIZE", (0, 0), (-1, -1), 8.5),
-            ("TEXTCOLOR", (0, 0), (-1, -1), colors.HexColor("#334155")),
-            ("TEXTCOLOR", (1, 2), (1, 2), colors.HexColor(status_color)),
             ("FONTNAME", (1, 2), (1, 2), "Helvetica-Bold"),
-            ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CBD5E1")),
+            ("GRID", (0, 0), (-1, -1), 0.4, INK),
             ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
             ("TOPPADDING", (0, 0), (-1, -1), 6),
             ("BOTTOMPADDING", (0, 0), (-1, -1), 6)
@@ -327,10 +338,11 @@ def generate_screening_report(
             ],
             colWidths=[89 * mm, 89 * mm],
             style=TableStyle([
+                ("TEXTCOLOR", (0, 0), (-1, -1), INK),
                 ("ALIGN", (0, 0), (-1, -1), "CENTER"),
                 ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("BOX", (0, 0), (-1, -2), 0.5, colors.HexColor("#CBD5E1")),
-                ("INNERGRID", (0, 0), (-1, -2), 0.4, colors.HexColor("#E2E8F0")),
+                ("BOX", (0, 0), (-1, -2), 0.5, INK),
+                ("INNERGRID", (0, 0), (-1, -2), 0.4, INK),
                 ("BOTTOMPADDING", (0, 0), (-1, -1), 4)
             ])
         ),
@@ -347,7 +359,7 @@ def generate_screening_report(
     add_model_information(story, styles)
     add_disclaimer(story, styles)
 
-    doc.build(story)
+    doc.build(story, onFirstPage=page_background, onLaterPages=page_background)
 
     buffer.seek(0)
     return buffer.getvalue()
@@ -425,11 +437,13 @@ def generate_dual_eye_report(patient, right_data, left_data):
             ],
             colWidths=[55 * mm, 62 * mm, 62 * mm],
             style=TableStyle([
-                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#E2E8F0")),
+                ("TEXTCOLOR", (0, 0), (-1, -1), INK),
+                ("BACKGROUND", (0, 0), (-1, 0), INK),
+                ("TEXTCOLOR", (0, 0), (-1, 0), PAPER),
                 ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
                 ("FONTNAME", (0, 1), (0, -1), "Helvetica-Bold"),
                 ("FONTSIZE", (0, 0), (-1, -1), 8.5),
-                ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CBD5E1")),
+                ("GRID", (0, 0), (-1, -1), 0.4, INK),
                 ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
                 ("TOPPADDING", (0, 0), (-1, -1), 6),
                 ("BOTTOMPADDING", (0, 0), (-1, -1), 6)
@@ -478,10 +492,11 @@ def generate_dual_eye_report(patient, right_data, left_data):
             ],
             colWidths=[89 * mm, 89 * mm],
             style=TableStyle([
+                ("TEXTCOLOR", (0, 0), (-1, -1), INK),
                 ("ALIGN", (0, 0), (-1, -1), "CENTER"),
                 ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
-                ("INNERGRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#E2E8F0")),
+                ("BOX", (0, 0), (-1, -1), 0.5, INK),
+                ("INNERGRID", (0, 0), (-1, -1), 0.4, INK),
                 ("TOPPADDING", (0, 0), (-1, -1), 4),
                 ("BOTTOMPADDING", (0, 0), (-1, -1), 4)
             ])
@@ -502,7 +517,7 @@ def generate_dual_eye_report(patient, right_data, left_data):
     add_model_information(story, styles)
     add_disclaimer(story, styles)
 
-    doc.build(story)
+    doc.build(story, onFirstPage=page_background, onLaterPages=page_background)
 
     buffer.seek(0)
     return buffer.getvalue()
