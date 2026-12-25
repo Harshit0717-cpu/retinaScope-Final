@@ -159,6 +159,37 @@ The launcher creates `venv` if needed, installs missing Python and Node.js depen
 
 > The launcher is for Windows local development. Vercel and Railway retain their own deployment configurations.
 
+## Optional Redis acceleration
+
+Set the backend environment variable `REDIS_URL` to a private Redis connection
+string and restart FastAPI. On Railway, reference the Redis service variable
+from the backend service. Use TLS (`rediss://`) across untrusted networks.
+Keep credentials and key material out of git and all `NEXT_PUBLIC_*` settings.
+For a local Redis instance, use `redis://127.0.0.1:6379/0`. In an existing
+Windows environment, install the two new packages with
+`python -m pip install redis==8.2.1 cryptography==50.0.0`.
+
+- One worker can use the default random secret. It rotates at restart.
+  To share cache entries across workers, set the same secret
+  `RETINASCOPE_CACHE_KEY` on each backend. Generate one with
+  `python -c "import secrets; print(secrets.token_hex(32))"`.
+- Each entry expires after 10 minutes. It contains encrypted class scores
+  and Grad-CAM activation masks. Treat these derivatives as sensitive.
+  Use a dedicated private Redis instance with persistence disabled and bounded
+  memory. No uploaded image, filename, RGB overlay, patient field or PDF is cached.
+- An HMAC over the ordered preprocessed inputs is scoped to the model checkpoint.
+  A matching prediction and PDF request share the inference step. Each PDF
+  is rendered afresh. Bump the key prefix if model or Grad-CAM semantics change.
+- Without Redis, on an expired or invalid entry, or during an outage, the same
+  prediction path runs locally. Redis failures trigger a 15-second cooldown.
+
+Run `python -m unittest backend.test_inference_cache` from the repository root.
+For the frontend, run `npm ci`, `npm run lint` and `npm run build` in
+`frontend/`. Configure `NEXT_PUBLIC_RETINASCOPE_PREDICT_URL` with the full
+`/api/predict` URL before building for live screens. Without this setting,
+the single-eye sample remains available. Use only authorized demonstration
+images. The district data loads as the planning section approaches the viewport.
+
 ## API reference
 
 | Method | Endpoint | Purpose |
